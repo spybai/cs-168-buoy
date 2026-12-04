@@ -71,6 +71,7 @@ PROBE_WIRE_THRESHOLD = 110           # probe first on timeout if wire bytes >= t
 DELACK_TRAIN_S = 0.55                # delayed-ACK wait when sender sets MORE=1
 DELACK_SHORT_S = 5.8                 # receiver delayed-ACK wait for steady NOACK
 DELACK_LONG_S = 6.8                  # receiver delayed-ACK wait for sparse NOACK
+ROUTINE_MAX_HOLD_S = 3.55            # max batching hold for a routine reading
 MAX_FRAG_PAYLOAD = MAX_DATAGRAM - 32
 
 
@@ -511,13 +512,19 @@ class SensorSender(Sender):
         est_rto = self._calc_rto(st, total_bytes + 36, is_urgent=False, more=False)
 
         staggered = (newest - oldest) > 0.1 * st.scale or len(st.routine_queue) <= 2
-        latest = oldest + 4.10 * st.scale
+        # Hold budget leaves room for one full loss recovery (RTO + probe +
+        # retransmit, ~1.35 s scaled) inside the 5 s latency budget, so packets
+        # that are lost once still land under the p95 limit on lossy workloads.
+        latest = oldest + ROUTINE_MAX_HOLD_S * st.scale
         for m in st.routine_queue:
             if m.deadline_s is not None:
                 if staggered or total_bytes < MIN_EFFICIENT_BATCH_BYTES:
-                    margin = max(0.88 * st.scale, min(1.05 * st.scale, 1.3 * est_rto))
+                    margin = max(
+                        1.45 * st.scale,
+                        min(1.65 * st.scale, 1.3 * est_rto + 0.55 * st.scale),
+                    )
                 else:
-                    margin = max(1.30 * st.scale, min(1.75 * st.scale, 2.0 * est_rto))
+                    margin = max(1.55 * st.scale, min(1.85 * st.scale, 2.0 * est_rto))
                 margin = min(margin, 0.65 * m.deadline_s)
                 cand = m.offered_s + max(0.0, m.deadline_s - margin)
                 if cand < latest:
